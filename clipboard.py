@@ -1,0 +1,344 @@
+'''
+External Clipboard to exchange CPMF data between LightWave and Blender
+
+Copyright (C) 2025 Yoshiaki Tazaki All Rights Reserved
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <http://www.gnu.org/licenses/>.
+'''
+
+import logging
+import json
+import sys
+import subprocess
+from datetime import datetime
+import os
+import tempfile
+
+import mathutils
+
+try:
+  import lwsdk
+except ImportError:
+    raise Exception("The LightWave Python module could not be loaded.")
+
+# ---------- Clipboard helpers ----------
+try:
+    import pyperclip
+    def clipboard_copy(text): pyperclip.copy(text)
+    def clipboard_paste(): return pyperclip.paste()
+except Exception:
+    def clipboard_copy(text):
+        if sys.platform == 'darwin':
+            p = subprocess.Popen(['pbcopy'], stdin=subprocess.PIPE)
+            p.communicate(text.encode('utf-8'))
+        elif sys.platform.startswith('linux'):
+            p = subprocess.Popen(['xclip','-selection','clipboard'], stdin=subprocess.PIPE)
+            p.communicate(text.encode('utf-8'))
+        elif sys.platform.startswith('win'):
+            cmd = ['powershell', '-NoProfile', '-Command', 'Set-Clipboard -Value ([Text.Encoding]::Utf8.GetString([Text.Encoding]::Utf8.GetBytes($input)))']
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+            p.communicate(text.encode('utf-8'))
+        else:
+            raise RuntimeError('No clipboard method')
+
+    def clipboard_paste():
+        if sys.platform == 'darwin':
+            return subprocess.check_output(['pbpaste']).decode('utf-8')
+        elif sys.platform.startswith('linux'):
+            return subprocess.check_output(['xclip','-selection','clipboard','-o']).decode('utf-8')
+        elif sys.platform.startswith('win'):
+            return subprocess.check_output(['powershell','-NoProfile','-Command','Get-Clipboard']).decode('utf-8')
+        else:
+            raise RuntimeError('No clipboard method')
+
+# ---------- small helpers ----------
+def get_cpmf_tempfile_path():
+    temp_dir = tempfile.gettempdir()
+    path = os.path.join(temp_dir, "cpmf_clipboard.json")
+    return path
+
+def write_tempfile(text, path=None):
+    """Write text to path if provided; otherwise create in OS tempdir and return path."""
+    if path:
+        d = os.path.dirname(path)
+        if d and not os.path.exists(d):
+            try:
+                os.makedirs(d, exist_ok=True)
+            except Exception:
+                pass
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        return os.path.abspath(path)
+    else:
+        timestamp = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
+        fn = "CPMF_{}.json".format(timestamp)
+        tmp = os.path.join(tempfile.gettempdir(), fn)
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(text)
+        return tmp
+
+def read_tempfile(path):
+    with open(path, 'r', encoding='utf-8') as f:
+        return f.read()
+
+# ---------- (the other utility functions are the same as in the v1.5 code) ----------
+# For brevity, core functions (coordinate conversion, material helpers, gatherers, etc.)
+# are taken from the previous v1.5 implementation. We'll include them here verbatim
+# so the addon is self-contained.
+# ---------- Coordinate conversion helpers ----------
+#
+# Blender (Z-Up) -> LightWave (Y-Up)
+B2L = mathutils.Matrix((
+    (1.0, 0.0,  0.0), # x_rh
+    (0.0, 0.0,  1.0), # z_rh
+    (0.0, 1.0,  0.0), # y_rh
+))
+L2B = mathutils.Matrix((
+    (1.0, 0.0,  0.0), # x_rh
+    (0.0, 0.0,  1.0), # z_rh
+    (0.0, 1.0,  0.0), # y_rh
+))
+
+# Modo (Y-Up, Right Hand) -> LightWave (Y-Up, Left Hand)
+M2L = mathutils.Matrix((
+    (1.0, 0.0,  0.0), # x_rh
+    (0.0, 1.0,  0.0), # y_rh
+    (0.0, 0.0, -1.0), #-z_rh
+))
+L2M = mathutils.Matrix((
+    (1.0, 0.0,  0.0), # x_rh
+    (0.0, 1.0,  0.0), # y_rh
+    (0.0, 0.0, -1.0), #-z_rh
+))
+
+def mat3_mul_vec3(M, v):
+    x = M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2]
+    y = M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2]
+    z = M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2]
+
+    return mathutils.Vector((x, y, z))
+
+
+# --- Vector conversion ---
+
+def convert_vector_from_coord(vec, src_coord):
+    if not src_coord:
+        return mathutils.Vector(vec)
+    key = src_coord.lower()
+    v = mathutils.Vector(vec)
+    if 'z_up_rh' in key:
+        return mat3_mul_vec3(B2L, v)
+    elif 'y_up_rh' in key:
+        return mat3_mul_vec3(M2L, v)
+    return v
+
+def convert_quaternion_from_coord(q_in, src_coord):
+    if not src_coord or 'y_up_lh' in src_coord.lower():
+        return mathutils.Quaternion((q_in[0], q_in[1], q_in[2], q_in[3]))
+    Rm = mathutils.Quaternion((q_in[0], q_in[1], q_in[2], q_in[3])).to_matrix().to_3x3()
+    if 'z_up_rh' in src_coord.lower():
+        Rb = B2L * Rm * L2B
+    elif 'y_up_rh' in src_coord.lower():
+        Rb = M2L * Rm * L2M
+    else:
+        return mathutils.Quaternion((q_in[0], q_in[1], q_in[2], q_in[3]))
+    return Rb.to_quaternion()
+
+# --- Transform conversion (Location / Rotation / Scale) ---
+def convert_matrix_transform_from_coord(translation, rotation_quat, scale, src_coord):
+    t = convert_vector_from_coord(translation, src_coord)
+    q = convert_quaternion_from_coord(rotation_quat, src_coord)
+    s = mathutils.Vector(scale)
+    return t, q, s
+
+
+# Clipboard class
+class ClipboardData:
+    def __init__(self):
+        self.data = {
+            'type': 'CPMF',
+            'version': '1.0',
+            'metadata': {
+                'source_app': 'LightWave3D',
+                'coordinate_system': 'y_up_lh',
+                'unit_scale': 1.0,
+                'timestamp': datetime.utcnow().isoformat() + 'Z'
+            },
+            'objects': []
+        }
+    
+    def clear(self):
+        self.data['objects'].clear()
+
+    def is_empty(self):
+        obj_datas = self.data.get('objects', [])
+        if len(obj_datas) == 0:
+            return True
+        else:
+            return False
+
+    def get_mode(self):
+        for obj_data in self.data.get('objects', []):
+            return obj_data.get('type')
+        return None
+
+    # Main copy function
+    def copy(self, external_clipboard='tempfile', mod_command=None):
+        print('Copying to external clipboard: {}'.format(external_clipboard))
+
+        # setup the accessor
+        self.op = mod_command.editBegin(0, 0, lwsdk.OPLYR_FG)
+        if not self.op:
+            print >> sys.stderr, 'Failed to engage mesh edit operations!'
+            return False
+        
+        self.surface_funcs = lwsdk.LWSurfaceFuncs()
+
+        # mesh object data
+        cobj = {
+            'name': "Mesh",
+            'type': 'MESH',
+            'object_transform': {
+                'translation': [0.0, 0.0, 0.0],
+                'rotation_quat': [1.0, 0.0, 0.0, 0.0],
+                'scale': [1.0, 1.0, 1.0]
+            },
+            'mesh': {}
+        }
+
+        # Query Existing Materials
+        materials = self.copy_materials()
+        if materials:
+            cobj['mesh']['materials'] = materials
+
+        # vertices
+        positions = self.copy_vertices()
+        if positions:
+            cobj['mesh']['positions'] = positions
+
+        # polygons
+        polygons = self.copy_polygons()
+        if polygons:
+            cobj['mesh']['polygons'] = polygons
+
+        self.data['objects'].append(cobj)
+
+        self.op.done(self.op.state, lwsdk.EDERR_NONE, 0)
+        print('Generated CPMF v1.0 data {}'.format(external_clipboard))
+
+        try:
+            txt = json.dumps(self.data, indent=4)
+        except Exception as e:
+            logging.error('Failed to dump JSON: {}'.format(e))
+            return False
+
+        # File
+        if external_clipboard == 'tempfile':
+            try:
+                path = get_cpmf_tempfile_path()
+                print('Temporary file created at: {}'.format(path))
+                written = write_tempfile(txt, path)
+            except Exception as e:
+                logging.error('Failed to write file: {}'.format(e))
+                return False
+        # Clipboard
+        else:
+            try:
+                clipboard_copy(txt)
+            except Exception as e:
+                logging.error('Clipboard copy failed: {}'.format(e))
+                # continue: maybe file write still possible
+
+        print('CPMF v1.0 export completed')
+        return True
+    
+    def index(self, id):
+        return self.point_index[str(id)]
+    
+    def point_scan(self, point_ids, id):
+        point_ids.append(id)
+        return lwsdk.EDERR_NONE
+
+    # copy all materials
+    def copy_materials(self):
+        materials = []
+        self.material_index = {}
+        surface_id = self.surface_funcs.first()
+        index = 0
+        while surface_id:
+            name = self.surface_funcs.name(surface_id)
+            try:
+                color = self.surface_funcs.getFlt(surface_id, lwsdk.SURF_COLR)
+            except Exception:
+                color = [0.8, 0.8, 0.8]
+            mat = {
+                'name': name,
+                'base_color': [color[0], color[1], color[2]]
+            }
+            print('Material: {} Color: {}'.format(name, color))
+            materials.append(mat)
+            self.material_index[name] = index
+            index += 1
+            surface_id = self.surface_funcs.next(surface_id)
+        return materials
+    
+    def copy_vertices(self):
+        positions = []
+        self.point_ids = []
+        self.point_index = {}
+        nsel = self.op.pointCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_SELECT)
+        nall = self.op.pointCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_ALL)
+        print('Number of selected points: {}, total points: {}'.format(nsel, nall))
+        result = self.op.fastPointScan(self.op.state, self.point_scan, (self.point_ids,), lwsdk.OPLYR_FG, nsel < nall)
+        if result != lwsdk.EDERR_NONE:
+            print('Point scan failed with error code: {}'.format(result))
+            return positions
+        print('Point scan result: {}'.format(len(self.point_ids)))
+        for i, p_id in enumerate(self.point_ids):
+            pos = self.op.pointPos(self.op.state, p_id)
+            print('Point ID {} Position: {}'.format(p_id, pos))
+            positions.append([pos[0], pos[1], pos[2]])
+            self.point_index[str(p_id)] = i
+        return positions
+    
+    def polygon_scan(self, polygon_ids, id):
+        polygon_ids.append(id)
+        return lwsdk.EDERR_NONE
+    
+    def copy_polygons(self):
+        polygons = []
+        self.polygon_ids = []
+        nsel = self.op.polyCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_SELECT)
+        nall = self.op.polyCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_ALL)
+        result = self.op.fastPolyScan(self.op.state, self.polygon_scan, (self.polygon_ids,), lwsdk.OPLYR_FG, nsel < nall)
+        if result != lwsdk.EDERR_NONE:
+            print('Polygon scan failed with error code: {}'.format(result))
+            return polygons
+        for pol_id in self.polygon_ids:
+            type = self.op.polyType(self.op.state, pol_id)
+            if type != lwsdk.LWPOLTYPE_FACE and type != lwsdk.LWPOLTYPE_SUBD and type != lwsdk.LWPOLTYPE_PTCH:
+                continue
+            p_ids = self.op.polyPoints(self.op.state, pol_id)
+            vertices = []
+            for p_id in p_ids:
+                vertices.append(self.index(p_id))
+            surf_name = self.op.polySurface(self.op.state, pol_id)
+            p_attrs = {
+                'material_index': self.material_index.get(surf_name, 0)
+            }
+            polygons.append({
+                'vertices': vertices,
+                'attributes': p_attrs
+            })
+        return polygons
