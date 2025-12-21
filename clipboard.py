@@ -17,6 +17,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 '''
 
+from hmac import new
 import logging
 import json
 import sys
@@ -77,7 +78,8 @@ def write_tempfile(text, path=None):
                 os.makedirs(d, exist_ok=True)
             except Exception:
                 pass
-        with open(path, 'w', encoding='utf-8') as f:
+        #with open(path, 'w', encoding='utf-8') as f:
+        with open(path, 'w') as f:
             f.write(text)
         return os.path.abspath(path)
     else:
@@ -89,7 +91,8 @@ def write_tempfile(text, path=None):
         return tmp
 
 def read_tempfile(path):
-    with open(path, 'r', encoding='utf-8') as f:
+    #with open(path, 'r', encoding='utf-8') as f:
+    with open(path, 'r') as f:
         return f.read()
 
 # ---------- (the other utility functions are the same as in the v1.5 code) ----------
@@ -204,6 +207,7 @@ class ClipboardData:
             return False
         
         self.surface_funcs = lwsdk.LWSurfaceFuncs()
+        self.object_funcs = lwsdk.LWObjectFuncs()
 
         # mesh object data
         cobj = {
@@ -216,6 +220,9 @@ class ClipboardData:
             },
             'mesh': {}
         }
+
+        # store all vertex maps
+        self.setup_vmap_ids()
 
         # Query Existing Materials
         materials = self.copy_materials()
@@ -231,6 +238,10 @@ class ClipboardData:
         polygons = self.copy_polygons()
         if polygons:
             cobj['mesh']['polygons'] = polygons
+
+        uv_sets = self.extract_uv_sets()
+        if uv_sets:
+            cobj['mesh']['uv_sets'] = uv_sets
 
         self.data['objects'].append(cobj)
 
@@ -264,6 +275,32 @@ class ClipboardData:
 
         return True
     
+    # setup vertex map ids
+    def setup_vmap_ids(self):
+        self.vmap_uv_ids = []
+        self.vmap_morph_ids = []
+        self.vmap_weight_ids = []
+        self.vmap_color_ids = []
+        self.vmap_pick_ids = []
+        for i in range(0, self.object_funcs.numVMaps(0)):
+            type = self.object_funcs.vmapType(i)
+            name = self.object_funcs.vmapName(0, i)
+            print('Found VMap: {} Type: {}'.format(name, type))
+            if type == lwsdk.LWVMAP_WGHT:
+                self.vmap_weight_ids.append(name)
+            elif type == lwsdk.LWVMAP_TXUV:
+                self.vmap_uv_ids.append(name)
+            elif type == lwsdk.LWVMAP_MORF:
+                self.vmap_morph_ids.append(name)
+            elif type == lwsdk.LWVMAP_SPOT:
+                self.vmap_morph_ids.append(name)
+            elif type == lwsdk.LWVMAP_RGB:
+                self.vmap_color_ids.append(name)
+            elif type == lwsdk.LWVMAP_RGBA:
+                self.vmap_color_ids.append(name)
+            elif type == lwsdk.LWVMAP_PICK:
+                self.vmap_pick_ids.append(name)
+
     def index(self, id):
         return self.point_index[str(id)]
 
@@ -345,11 +382,48 @@ class ClipboardData:
                 'attributes': p_attrs
             })
         return polygons
+
+    # extract UV sets
+    def extract_uv_sets(self):
+        uv_sets = []
+        for name in self.vmap_uv_ids:
+            uv_set = {
+                'name': name,
+                'uvs': []
+            }
+            self.op.vMapSelect(self.op.state, name, lwsdk.LWVMAP_TXUV, 2)
+            for i, pol_id in enumerate(self.polygon_ids):
+                face_uvs = {
+                    'index': i,
+                    'values': []
+                }
+                p_ids = self.op.polyPoints(self.op.state, pol_id)
+                for p_id in p_ids:
+                    uv = self.op.pointVPGet(self.op.state, p_id, pol_id)[1]
+                    if uv == None:
+                        uv = self.op.pointVGet(self.op.state, p_id)[1]
+                    if uv == None:
+                        uv = [0.0, 0.0]
+                    face_uvs['values'].append([uv[0], uv[1]])
+                uv_set['uvs'].append(face_uvs)
+            uv_sets.append(uv_set)
+        if len(uv_sets) == 0:
+            return None
+        return uv_sets                 
+    
+    def new_layer(self):
+        str = self.state_query.layerList(lwsdk.OPLYR_EMPTY, None)
+        list = str.split(' ')
+        print(str)
+        if len(list) > 0:
+            self.mod_command.evaluate(self.mod_command.data, "SETLAYER \"{}\"".format(list[0]))
+
     
     # Main paste function
     def paste(self, external_clipboard='tempfile', mod_command=None, new_mesh=False):
         if external_clipboard == 'tempfile':
             path = get_cpmf_tempfile_path()
+            print('Pasting from: {}'.format(path))
             lwsdk.LWMessageFuncs().info('Pasting from: {}'.format(path), "")
             if not path:
                 lwsdk.LWMessageFuncs().error('No file path specified for import', "")
@@ -384,8 +458,11 @@ class ClipboardData:
             polygons = mesh_data.get('polygons', [])
             materials = mesh_data.get('materials', [])
 
+            if new_mesh:
+                self.new_layer()
+
             # setup the accessor
-            self.op = mod_command.editBegin(0, 0, lwsdk.OPLYR_FG)
+            self.op = mod_command.editBegin(0, 0, lwsdk.OPLYR_PRIMARY)
             if not self.op:
                 lwsdk.LWMessageFuncs().error('Failed to engage mesh edit operations! {}'.format(sys.stderr), "")
                 return False

@@ -44,26 +44,34 @@ class ClipboardCommand(lwsdk.ICommandSequence):
     def __init__(self, context):
         print("ClipboardCommand: initializing")
         super(ClipboardCommand, self).__init__()
+
+    def type(self):
+        type = self.c_type.get_int()
+        if type == 1:
+            return 'clipboard'
+        else:
+            return 'tempfile'
     
     def cut_button_callback(self, control, user_data):
-        type = self.c_type.get_int()
+        clipboard.ClipboardData().copy(external_clipboard=self.type(), mod_command=self.mod_command)
         print("Cut Button was clicked!")
-        print(type)
+        self.mod_command.evaluate(self.mod_command.data, "CUT")
     
     def copy_button_callback(self, control, user_data):
-        clipboard.ClipboardData().copy(external_clipboard='clipboard', mod_command=self.mod_command)
+        clipboard.ClipboardData().copy(external_clipboard=self.type(), mod_command=self.mod_command)
         print("Copy Button was clicked!")
     
     def paste_button_callback(self, control, user_data):
-        clipboard.ClipboardData().paste(external_clipboard='clipboard', mod_command=self.mod_command)
+        clipboard.ClipboardData().paste(external_clipboard=self.type(), mod_command=self.mod_command)
         print("Paste Button was clicked!")
     
     def new_layer_button_callback(self, control, user_data):
+        clipboard.ClipboardData().paste(external_clipboard=self.type(), mod_command=self.mod_command, new_mesh=True)
         print("New Layer from Clipboard Button was clicked!")
 
     def process(self, mod_command):
         ui = lwsdk.LWPanels()
-        panel = ui.create("External Clipboard")
+        panel = ui.create("Clipboard")
 
         self.mod_command = mod_command
 
@@ -104,13 +112,10 @@ class ClipboardCommand(lwsdk.ICommandSequence):
 
 
 ServerTagInfo = [
-    ("External Clipboard", lwsdk.SRVTAG_USERNAME | lwsdk.LANGID_USENGLISH),
-    ("External Clipboard", lwsdk.SRVTAG_BUTTONNAME | lwsdk.LANGID_USENGLISH),
+    ("Clipboard", lwsdk.SRVTAG_USERNAME | lwsdk.LANGID_USENGLISH),
+    ("Clipboard", lwsdk.SRVTAG_BUTTONNAME | lwsdk.LANGID_USENGLISH),
 ]
 
-#ServerRecord = {
-#    lwsdk.GenericFactory("External Clipboard", ClipboardCommand) : ServerTagInfo
-#}
 ServerRecord = {
-    lwsdk.CommandSequenceFactory("External Clipboard", ClipboardCommand) : ServerTagInfo
+    lwsdk.CommandSequenceFactory("Clipboard", ClipboardCommand) : ServerTagInfo
 }
