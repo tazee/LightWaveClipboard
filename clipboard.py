@@ -373,14 +373,10 @@ class ClipboardData:
         except Exception as e:
             lwsdk.LWMessageFuncs().error('Invalid JSON: {}'.format(e), "")
             return False
-
-        # setup the accessor
-        self.op = mod_command.editBegin(0, 0, lwsdk.OPLYR_FG)
-        if not self.op:
-            print >> sys.stderr, 'Failed to engage mesh edit operations!'
-            return False
         
+        self.mod_command = mod_command
         self.surface_funcs = lwsdk.LWSurfaceFuncs()
+        self.state_query = lwsdk.LWStateQueryFuncs()
 
         for obj_data in self.data.get('objects', []):
             mesh_data = obj_data.get('mesh', {})
@@ -388,15 +384,30 @@ class ClipboardData:
             polygons = mesh_data.get('polygons', [])
             materials = mesh_data.get('materials', [])
 
+            # setup the accessor
+            self.op = mod_command.editBegin(0, 0, lwsdk.OPLYR_FG)
+            if not self.op:
+                lwsdk.LWMessageFuncs().error('Failed to engage mesh edit operations! {}'.format(sys.stderr), "")
+                return False
+
             if positions:
                 self.paste_vertices(positions)
+
+            # paste materials data
+            if materials:
+                self.paste_materials(materials)
 
             # paste polygons data to geometry
             if polygons:
                 self.paste_polygons(polygons, materials)
 
-        self.op.done(self.op.state, lwsdk.EDERR_NONE, 0)
+            self.op.done(self.op.state, lwsdk.EDERR_NONE, 0)
 
+            # paste surface attribute data
+            if materials:
+                self.paste_surfaces(materials)
+
+    # paste vertex positions
     def paste_vertices(self, positions):
         coord = self.data.get('metadata', {}).get('coordinate_system', '').lower()
         unit_scale = float(self.data.get('metadata', {}).get('unit_scale', 1.0))
@@ -408,6 +419,7 @@ class ClipboardData:
             id = self.op.addPoint(self.op.state, [v.x, v.y, v.z])
             self.point_ids.append(id)
 
+    # paste polygons
     def paste_polygons(self, polygons, materials):
         self.polygon_ids = []
         rev = True if self.data.get('metadata', {}).get('coordinate_system', '').lower().find('rh') >= 0 else False
@@ -424,3 +436,49 @@ class ClipboardData:
                     surf = materials[material_index].get('name', '')
             id = self.op.addPoly(self.op.state, lwsdk.LWPOLTYPE_FACE, None, surf, face_verts)
             self.polygon_ids.append(id)
+    
+    # find surface by name
+    def find_surafce_by_name(self, name):
+        surface_id = self.surface_funcs.first()
+        while surface_id:
+            surf_name = self.surface_funcs.name(surface_id)
+            if surf_name == name:
+                return surface_id
+            surface_id = self.surface_funcs.next(surface_id)
+        return None
+
+    # set the current surface
+    def surf_SetSurf(self, surf_name, obj_name=None):
+        cmd = "Surf_SetSurf \"{}\" \"{}\"".format(surf_name, obj_name)
+        #print(cmd)
+        return self.mod_command.evaluate(self.mod_command.data, cmd)
+    
+    # set the surface color
+    def surf_SetColor(self, col):
+        cmd = "Surf_SetColor {} {} {} {}".format(lwsdk.SURF_COLR, col[0], col[1], col[2])
+        #print(cmd)
+        return self.mod_command.evaluate(self.mod_command.data, cmd)
+
+    # create missing surfaces from materials
+    def paste_materials(self, materials):
+        self.surfaces = []
+        for i, material in enumerate(materials):
+            name = material.get('name', '')
+            surface_id = self.find_surafce_by_name(name)
+            if surface_id:
+                continue
+            obj_name = self.state_query.object()
+            surface_id = self.surface_funcs.create(obj_name, name)
+            if surface_id:
+                self.surfaces.append((surface_id, i))
+
+    # set surface attributes from materials after meshEdit is done
+    def paste_surfaces(self, materials):
+        obj_name = self.state_query.object()
+        for surface in self.surfaces:
+            _, index = surface
+            material = materials[index]
+            name = material.get('name', '')
+            col = material.get('base_color', ())
+            self.surf_SetSurf(name, obj_name)
+            self.surf_SetColor(col)
