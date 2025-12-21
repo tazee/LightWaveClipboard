@@ -247,28 +247,25 @@ class ClipboardData:
         if external_clipboard == 'tempfile':
             try:
                 path = get_cpmf_tempfile_path()
-                print('Temporary file created at: {}'.format(path))
                 written = write_tempfile(txt, path)
+                if written:
+                    lwsdk.LWMessageFuncs().info('Copied to file: {}'.format(path), "")
             except Exception as e:
-                logging.error('Failed to write file: {}'.format(e))
+                lwsdk.LWMessageFuncs().error('Failed to write file: {}'.format(e), "")
                 return False
         # Clipboard
         else:
             try:
                 clipboard_copy(txt)
+                lwsdk.LWMessageFuncs().info('Copied to OS clipboard', "")
             except Exception as e:
-                logging.error('Clipboard copy failed: {}'.format(e))
+                lwsdk.LWMessageFuncs().error('Clipboard copy failed: {}'.format(e), "")
                 # continue: maybe file write still possible
 
-        print('CPMF v1.0 export completed')
         return True
     
     def index(self, id):
         return self.point_index[str(id)]
-    
-    def point_scan(self, point_ids, id):
-        point_ids.append(id)
-        return lwsdk.EDERR_NONE
 
     # copy all materials
     def copy_materials(self):
@@ -293,42 +290,48 @@ class ClipboardData:
             surface_id = self.surface_funcs.next(surface_id)
         return materials
     
+    # copy all selected vertices
+    def point_scan(self, point_ids, id):
+        point_ids.append(id)
+        return lwsdk.EDERR_NONE
+    
+    # copy all selected vertex positions
     def copy_vertices(self):
         positions = []
         self.point_ids = []
         self.point_index = {}
+        # scan only selected points if any are selected
         nsel = self.op.pointCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_SELECT)
         nall = self.op.pointCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_ALL)
-        print('Number of selected points: {}, total points: {}'.format(nsel, nall))
         result = self.op.fastPointScan(self.op.state, self.point_scan, (self.point_ids,), lwsdk.OPLYR_FG, nsel < nall)
         if result != lwsdk.EDERR_NONE:
             print('Point scan failed with error code: {}'.format(result))
             return positions
-        print('Point scan result: {}'.format(len(self.point_ids)))
         for i, p_id in enumerate(self.point_ids):
             pos = self.op.pointPos(self.op.state, p_id)
-            print('Point ID {} Position: {}'.format(p_id, pos))
             positions.append([pos[0], pos[1], pos[2]])
             self.point_index[str(p_id)] = i
         return positions
     
+    # copy all surface type polygons
     def polygon_scan(self, polygon_ids, id):
-        polygon_ids.append(id)
+        type = self.op.polyType(self.op.state, id)
+        if type == lwsdk.LWPOLTYPE_FACE or type == lwsdk.LWPOLTYPE_SUBD or type == lwsdk.LWPOLTYPE_PTCH:
+            polygon_ids.append(id)
         return lwsdk.EDERR_NONE
-    
+
+    # copy polygon vertex indices and attributes
     def copy_polygons(self):
         polygons = []
         self.polygon_ids = []
         nsel = self.op.polyCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_SELECT)
         nall = self.op.polyCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_ALL)
+        # scan only selected polygons if any are selected
         result = self.op.fastPolyScan(self.op.state, self.polygon_scan, (self.polygon_ids,), lwsdk.OPLYR_FG, nsel < nall)
         if result != lwsdk.EDERR_NONE:
             print('Polygon scan failed with error code: {}'.format(result))
             return polygons
         for pol_id in self.polygon_ids:
-            type = self.op.polyType(self.op.state, pol_id)
-            if type != lwsdk.LWPOLTYPE_FACE and type != lwsdk.LWPOLTYPE_SUBD and type != lwsdk.LWPOLTYPE_PTCH:
-                continue
             p_ids = self.op.polyPoints(self.op.state, pol_id)
             vertices = []
             for p_id in p_ids:
@@ -342,3 +345,82 @@ class ClipboardData:
                 'attributes': p_attrs
             })
         return polygons
+    
+    # Main paste function
+    def paste(self, external_clipboard='tempfile', mod_command=None, new_mesh=False):
+        if external_clipboard == 'tempfile':
+            path = get_cpmf_tempfile_path()
+            lwsdk.LWMessageFuncs().info('Pasting from: {}'.format(path), "")
+            if not path:
+                lwsdk.LWMessageFuncs().error('No file path specified for import', "")
+                return False
+            try:
+                txt = read_tempfile(path)
+            except Exception as e:
+                lwsdk.LWMessageFuncs().error('Failed to read file: {}'.format(e), "")
+                return False
+        else:
+            try:
+                txt = clipboard_paste()
+                lwsdk.LWMessageFuncs().info('Pasting from OS clipboard', "")
+            except Exception as e:
+                lwsdk.LWMessageFuncs().error('Failed to read clipboard: {}'.format(e), "")
+                return False
+
+        # parse
+        try:
+            self.data = json.loads(txt)
+        except Exception as e:
+            lwsdk.LWMessageFuncs().error('Invalid JSON: {}'.format(e), "")
+            return False
+
+        # setup the accessor
+        self.op = mod_command.editBegin(0, 0, lwsdk.OPLYR_FG)
+        if not self.op:
+            print >> sys.stderr, 'Failed to engage mesh edit operations!'
+            return False
+        
+        self.surface_funcs = lwsdk.LWSurfaceFuncs()
+
+        for obj_data in self.data.get('objects', []):
+            mesh_data = obj_data.get('mesh', {})
+            positions = mesh_data.get('positions', [])
+            polygons = mesh_data.get('polygons', [])
+            materials = mesh_data.get('materials', [])
+
+            if positions:
+                self.paste_vertices(positions)
+
+            # paste polygons data to geometry
+            if polygons:
+                self.paste_polygons(polygons, materials)
+
+        self.op.done(self.op.state, lwsdk.EDERR_NONE, 0)
+
+    def paste_vertices(self, positions):
+        coord = self.data.get('metadata', {}).get('coordinate_system', '').lower()
+        unit_scale = float(self.data.get('metadata', {}).get('unit_scale', 1.0))
+        self.point_ids = []
+        self.base_nvert = self.op.pointCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_ALL)
+        for p in positions:
+            v = convert_vector_from_coord(p, coord)
+            v *= unit_scale
+            id = self.op.addPoint(self.op.state, [v.x, v.y, v.z])
+            self.point_ids.append(id)
+
+    def paste_polygons(self, polygons, materials):
+        self.polygon_ids = []
+        rev = True if self.data.get('metadata', {}).get('coordinate_system', '').lower().find('rh') >= 0 else False
+        for poly in polygons:
+            vert_indices = poly.get('vertices', [])
+            face_verts = [self.point_ids[i] for i in vert_indices]
+            if rev:
+                face_verts.reverse()
+            attributes = poly.get('attributes', {})
+            surf = 'Default'
+            if 'material_index' in attributes:
+                material_index = int(attributes['material_index'])
+                if material_index is not None and 0 <= material_index < len(materials):
+                    surf = materials[material_index].get('name', '')
+            id = self.op.addPoly(self.op.state, lwsdk.LWPOLTYPE_FACE, None, surf, face_verts)
+            self.polygon_ids.append(id)

@@ -51,7 +51,47 @@ class Vector:
             return self.dot(o)
         raise TypeError("Vector @ supports Vector only")
 
-    # ---- mathutils-like ----
+    # ---- mathutils-like ----class Vector(object):
+
+    @property
+    def x(self):
+        return self._v[0]
+
+    @x.setter
+    def x(self, value):
+        self._v[0] = float(value)
+
+    @property
+    def y(self):
+        return self._v[1]
+
+    @y.setter
+    def y(self, value):
+        self._v[1] = float(value)
+
+    @property
+    def z(self):
+        if len(self._v) < 3:
+            raise AttributeError("Vector has no z component")
+        return self._v[2]
+
+    @z.setter
+    def z(self, value):
+        if len(self._v) < 3:
+            raise AttributeError("Vector has no z component")
+        self._v[2] = float(value)
+
+    @property
+    def w(self):
+        if len(self._v) < 4:
+            raise AttributeError("Vector has no w component")
+        return self._v[3]
+
+    @w.setter
+    def w(self, value):
+        if len(self._v) < 4:
+            raise AttributeError("Vector has no w component")
+        self._v[3] = float(value)
 
     @property
     def length_squared(self):

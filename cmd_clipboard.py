@@ -55,6 +55,7 @@ class ClipboardCommand(lwsdk.ICommandSequence):
         print("Copy Button was clicked!")
     
     def paste_button_callback(self, control, user_data):
+        clipboard.ClipboardData().paste(external_clipboard='clipboard', mod_command=self.mod_command)
         print("Paste Button was clicked!")
     
     def new_layer_button_callback(self, control, user_data):
