@@ -17,9 +17,9 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <http://www.gnu.org/licenses/>.
 '''
 
-from hmac import new
 import logging
 import json
+from pydoc import text
 import sys
 import subprocess
 from datetime import datetime
@@ -209,6 +209,8 @@ class ClipboardData:
         
         self.surface_funcs = lwsdk.LWSurfaceFuncs()
         self.object_funcs = lwsdk.LWObjectFuncs()
+        self.texture_funcs = lwsdk.LWTextureFuncs()
+        self.image_list = lwsdk.LWImageList()
 
         # mesh object data
         cobj = {
@@ -343,11 +345,46 @@ class ClipboardData:
                 'base_color': [color[0], color[1], color[2]]
             }
             print('Material: {} Color: {}'.format(name, color))
+            textures = self.extract_textures(surface_id)
+            if textures:
+                mat['textures'] = textures
             materials.append(mat)
             self.material_index[name] = index
             index += 1
             surface_id = self.surface_funcs.next(surface_id)
         return materials
+    
+    # copy all textures
+    def extract_textures(self, surface_id):
+        texture_id = self.surface_funcs.getTex(surface_id, lwsdk.SURF_COLR)
+        #node_editor_id = self.surface_funcs.getNodeEditor(surface_id)
+        print(' Texture ID: {}'.format(texture_id))
+        if texture_id is None:
+            return None
+        textures = []
+        layer_id = self.texture_funcs.firstLayer(texture_id)
+        while layer_id:
+            type = self.texture_funcs.layerType(layer_id)
+            if type == lwsdk.TLT_IMAGE:
+                proj = self.texture_funcs.getParam(layer_id, lwsdk.TXTAG_PROJ)
+                if proj == lwsdk.TXPRJ_UVMAP:
+                    texture = {
+                        'type': 'base_color',
+                    }
+                    uv_map = self.texture_funcs.getParam(layer_id, lwsdk.TXTAG_VMAP)
+                    if uv_map is not None:
+                        texture['uv_map'] = uv_map
+                    image = self.texture_funcs.getParam(layer_id, lwsdk.TXTAG_IMAGE)
+                    if image is not None:
+                        filename = self.image_list.filename(image, 0)
+                        if filename is not None:
+                            texture['image'] = filename
+                    print('  TXPRJ_UVMAP image: {} uv_map: {}'.format(image, uv_map))
+                textures.append(texture)
+            layer_id = self.texture_funcs.nextLayer(texture_id, layer_id)
+        if len(textures) == 0:
+            return None
+        return textures
     
     # copy all selected vertices
     def point_scan(self, point_ids, id):
@@ -597,6 +634,8 @@ class ClipboardData:
         self.mod_command = mod_command
         self.surface_funcs = lwsdk.LWSurfaceFuncs()
         self.state_query = lwsdk.LWStateQueryFuncs()
+        self.texture_funcs = lwsdk.LWTextureFuncs()
+        self.image_list = lwsdk.LWImageList()
 
         for obj_data in self.data.get('objects', []):
             mesh_data = obj_data.get('mesh', {})
@@ -730,12 +769,50 @@ class ClipboardData:
     def paste_surfaces(self, materials):
         obj_name = self.state_query.object()
         for surface in self.surfaces:
-            _, index = surface
+            surface_id, index = surface
             material = materials[index]
             name = material.get('name', '')
             col = material.get('base_color', ())
             self.surf_SetSurf(name, obj_name)
             self.surf_SetColor(col)
+            self.paste_textures(material, surface_id)
+
+    def get_surf_type(self, type):
+        if type == 'base_color':
+            return 'lwsdk.SURF_COLR'
+        return None
+
+    def paste_textures(self, material, surface_id):
+        base_dir = self.data.get('metadata', {}).get('custom', {}).get('base_dir', None)
+        for tex in material.get('textures', []):
+            type = self.get_surf_type(tex.get('type', ''))
+            if not type:
+                continue
+            img_path = tex.get('image')
+            uv_map_name = tex.get('uv_map') or ''
+            if not img_path:
+                continue
+            if base_dir and not os.path.isabs(img_path):
+                candidate = os.path.join(base_dir, img_path)
+                if os.path.exists(candidate):
+                    img_path = candidate
+            base_name = os.path.basename(img_path)
+            try:
+                context_id = self.texture_funcs.createContext(None)
+                print('context_id: {}'.format(context_id))
+                texture_id = self.texture_funcs.create(lwsdk.TRT_COLOR, base_name, context_id, None)
+                if texture_id:
+                    layer_id = self.texture_funcs.addLayer(texture_id, lwsdk.TLT_IMAGE)
+                    if layer_id:
+                        image_id = self.image_list.load(img_path)
+                        if image_id != None:
+                            self.texture_funcs.setParam(layer_id, lwsdk.TXTAG_IMAGE, image_id)
+                        if uv_map_name:
+                            self.texture_funcs.setParam(layer_id, lwsdk.TXTAG_PROJ, lwsdk.TXPRJ_UVMAP)
+                            self.texture_funcs.setParam(layer_id, lwsdk.TXTAG_VMAP, uv_map_name)
+                    self.surface_funcs.setTex(surface_id, type, texture_id)
+            except Exception:
+                continue
 
     # paste uv sets
     def paste_uv_sets(self, uv_sets):
