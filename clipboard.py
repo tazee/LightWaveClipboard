@@ -86,7 +86,8 @@ def write_tempfile(text, path=None):
         timestamp = datetime.utcnow().strftime('%Y%m%dT%H%M%SZ')
         fn = "CPMF_{}.json".format(timestamp)
         tmp = os.path.join(tempfile.gettempdir(), fn)
-        with open(tmp, 'w', encoding='utf-8') as f:
+        #with open(tmp, 'w', encoding='utf-8') as f:
+        with open(tmp, 'w') as f:
             f.write(text)
         return tmp
 
@@ -203,7 +204,7 @@ class ClipboardData:
         # setup the accessor
         self.op = mod_command.editBegin(0, 0, lwsdk.OPLYR_FG)
         if not self.op:
-            print >> sys.stderr, 'Failed to engage mesh edit operations!'
+            lwsdk.LWMessageFuncs().error('Failed to engage mesh edit operations!', "")
             return False
         
         self.surface_funcs = lwsdk.LWSurfaceFuncs()
@@ -242,6 +243,26 @@ class ClipboardData:
         uv_sets = self.extract_uv_sets()
         if uv_sets:
             cobj['mesh']['uv_sets'] = uv_sets
+
+        # export morph maps
+        shapekeys = self.extract_vertex_shapekeys()
+        if shapekeys:
+            cobj['mesh']['shapekeys'] = shapekeys
+
+        # export weight maps
+        vertex_groups = self.extract_vertex_groups()
+        if vertex_groups:
+            cobj['mesh']['vertex_groups'] = vertex_groups
+
+        # export RGBA maps
+        colors = self.extract_colors()
+        if colors:
+            cobj['mesh']['colors'] = colors
+
+        # export selection sets
+        selection_sets = self.extract_selection_sets()
+        if selection_sets:
+            cobj['mesh']['selection_sets'] = selection_sets
 
         self.data['objects'].append(cobj)
 
@@ -285,21 +306,22 @@ class ClipboardData:
         for i in range(0, self.object_funcs.numVMaps(0)):
             type = self.object_funcs.vmapType(i)
             name = self.object_funcs.vmapName(0, i)
-            print('Found VMap: {} Type: {}'.format(name, type))
+            dim = self.object_funcs.vmapDim(0, i)
+            print('Found VMap: {} Type: {} Dim: {}'.format(name, type, dim))
             if type == lwsdk.LWVMAP_WGHT:
-                self.vmap_weight_ids.append(name)
+                self.vmap_weight_ids.append((name, type, dim))
             elif type == lwsdk.LWVMAP_TXUV:
-                self.vmap_uv_ids.append(name)
+                self.vmap_uv_ids.append((name, type, dim))
             elif type == lwsdk.LWVMAP_MORF:
-                self.vmap_morph_ids.append(name)
+                self.vmap_morph_ids.append((name, type, dim ))
             elif type == lwsdk.LWVMAP_SPOT:
-                self.vmap_morph_ids.append(name)
+                self.vmap_morph_ids.append((name, type, dim ))
             elif type == lwsdk.LWVMAP_RGB:
-                self.vmap_color_ids.append(name)
+                self.vmap_color_ids.append((name, type, dim))
             elif type == lwsdk.LWVMAP_RGBA:
-                self.vmap_color_ids.append(name)
+                self.vmap_color_ids.append((name, type, dim))
             elif type == lwsdk.LWVMAP_PICK:
-                self.vmap_pick_ids.append(name)
+                self.vmap_pick_ids.append((name, type, dim))
 
     def index(self, id):
         return self.point_index[str(id)]
@@ -344,10 +366,10 @@ class ClipboardData:
         if result != lwsdk.EDERR_NONE:
             print('Point scan failed with error code: {}'.format(result))
             return positions
-        for i, p_id in enumerate(self.point_ids):
-            pos = self.op.pointPos(self.op.state, p_id)
+        for i, point_id in enumerate(self.point_ids):
+            pos = self.op.pointPos(self.op.state, point_id)
             positions.append([pos[0], pos[1], pos[2]])
-            self.point_index[str(p_id)] = i
+            self.point_index[str(point_id)] = i
         return positions
     
     # copy all surface type polygons
@@ -368,12 +390,12 @@ class ClipboardData:
         if result != lwsdk.EDERR_NONE:
             print('Polygon scan failed with error code: {}'.format(result))
             return polygons
-        for pol_id in self.polygon_ids:
-            p_ids = self.op.polyPoints(self.op.state, pol_id)
+        for polygon_id in self.polygon_ids:
+            point_ids = self.op.polyPoints(self.op.state, polygon_id)
             vertices = []
-            for p_id in p_ids:
-                vertices.append(self.index(p_id))
-            surf_name = self.op.polySurface(self.op.state, pol_id)
+            for point_id in point_ids:
+                vertices.append(self.index(point_id))
+            surf_name = self.op.polySurface(self.op.state, polygon_id)
             p_attrs = {
                 'material_index': self.material_index.get(surf_name, 0)
             }
@@ -386,31 +408,155 @@ class ClipboardData:
     # extract UV sets
     def extract_uv_sets(self):
         uv_sets = []
-        for name in self.vmap_uv_ids:
+        for name, _, dim in self.vmap_uv_ids:
             uv_set = {
                 'name': name,
                 'uvs': []
             }
-            self.op.vMapSelect(self.op.state, name, lwsdk.LWVMAP_TXUV, 2)
-            for i, pol_id in enumerate(self.polygon_ids):
+            self.op.vMapSelect(self.op.state, name, lwsdk.LWVMAP_TXUV, dim)
+            for i, polygon_id in enumerate(self.polygon_ids):
                 face_uvs = {
                     'index': i,
                     'values': []
                 }
-                p_ids = self.op.polyPoints(self.op.state, pol_id)
-                for p_id in p_ids:
-                    uv = self.op.pointVPGet(self.op.state, p_id, pol_id)[1]
-                    if uv == None:
-                        uv = self.op.pointVGet(self.op.state, p_id)[1]
-                    if uv == None:
+                point_ids = self.op.polyPoints(self.op.state, polygon_id)
+                for point_id in point_ids:
+                    ismapped, uv = self.op.pointVPGet(self.op.state, point_id, polygon_id)
+                    if ismapped == 0:
+                        ismapped, uv = self.op.pointVGet(self.op.state, point_id)
+                    if uv is None:
                         uv = [0.0, 0.0]
                     face_uvs['values'].append([uv[0], uv[1]])
                 uv_set['uvs'].append(face_uvs)
             uv_sets.append(uv_set)
         if len(uv_sets) == 0:
             return None
-        return uv_sets                 
-    
+        return uv_sets
+
+    # extract colors
+    def extract_colors(self):
+        colors = []
+        for name, type, dim in self.vmap_color_ids:
+            color = {
+                'name': name,
+                'domain': 'CORNER',
+                'data_type': 'FLOAT_COLOR',
+                'colors': []
+            }
+            self.op.vMapSelect(self.op.state, name, type, dim)
+            for i, polygon_id in enumerate(self.polygon_ids):
+                face_uvs = {
+                    'index': i,
+                    'values': []
+                }
+                point_ids = self.op.polyPoints(self.op.state, polygon_id)
+                for point_id in point_ids:
+                    ismapped, val = self.op.pointVPGet(self.op.state, point_id, polygon_id)
+                    if ismapped == 0:
+                        ismapped, val = self.op.pointVGet(self.op.state, point_id)
+                    if val == None:
+                        rgba = [0.0, 0.0, 0.0, 1.0]
+                    else:
+                        if dim == 3:
+                            rgba = [val[0], val[1], val[2], 1.0]
+                        else:
+                            rgba = [val[0], val[1], val[2], val[3]]
+                    face_uvs['values'].append([rgba[0], rgba[1], rgba[2], rgba[3]])
+                color['colors'].append(face_uvs)
+            colors.append(color)
+        if len(colors) == 0:
+            return None
+        return colors
+
+    # extract vertex groups
+    def extract_vertex_groups(self):
+        vertex_groups = []
+        for name, type, dim in self.vmap_weight_ids:
+            vg_data = {
+                'name': name,
+                'weights': []
+            }
+            self.op.vMapSelect(self.op.state, name, type, dim)
+            for i, point_id in enumerate(self.point_ids):
+                ismapped, w = self.op.pointVGet(self.op.state, point_id)
+                if ismapped == 1:
+                    vg_data['weights'].append({'index': i, 'weight': w})
+            vertex_groups.append(vg_data)
+        if len(vertex_groups) == 0:
+            return None
+        return vertex_groups
+
+    def extract_vertex_shapekeys(self):
+        if len(self.vmap_morph_ids) == 0:
+            return None
+        if len(self.point_ids) == 0:
+            return None
+        shapekeys = []
+        # Add Basis positions
+        sk_data = {
+            'name': 'Basis',
+            'relative': True,
+            'positions': []
+        }
+        for i, point_id in enumerate(self.point_ids):
+            pos = self.op.pointPos(self.op.state, point_id)
+            sk_data['positions'].append({'index': i, 'position':[pos[0], pos[1], pos[2]]})
+        shapekeys.append(sk_data)
+        # Add all morph and spot vertex maps
+        for name, type, dim in self.vmap_morph_ids:
+            self.op.vMapSelect(self.op.state, name, type, dim)
+            if type == lwsdk.LWVMAP_SPOT:
+                relative = False
+            elif type == lwsdk.LWVMAP_MORF:
+                relative = True
+            else:
+                continue
+            sk_data = {
+                'name': name,
+                'relative': relative,
+                'positions': []
+            }
+            for i, point_id in enumerate(self.point_ids):
+                co = self.getAbsolutePosition(type, point_id)
+                if co is None:
+                    continue
+                sk_data['positions'].append({'index': i, 'position':[co[0], co[1], co[2]]})
+            shapekeys.append(sk_data)
+        if len(shapekeys) == 0:
+            return None
+        return shapekeys
+
+    def getAbsolutePosition(self, type, point_id):
+        ismapped, val = self.op.pointVGet(self.op.state, point_id)
+        if ismapped == 0:
+            return None
+        if type == lwsdk.LWVMAP_MORF:
+            pos = self.op.pointPos(self.op.state, point_id)
+            return [val[0] + pos[0], val[1] + pos[1], val[2] + pos[2]]
+        else:
+            return [val[0], val[1], val[2]]   
+
+    def extract_selection_sets(self):
+        if len(self.point_ids) == 0:
+            return None
+        selection_sets = []
+        for name, type, dim in self.vmap_pick_ids:
+            self.op.vMapSelect(self.op.state, name, type, dim)
+            # Vertex selection set
+            sset = {
+                'name': name,
+                'type': 'VERT',
+                'indices': []
+            }
+            for i, point_id in enumerate(self.point_ids):
+                ismapped, _ = self.op.pointVGet(self.op.state, point_id)
+                if ismapped == 1:
+                    sset['indices'].append(i)
+            selection_sets.append(sset)   
+        if len(selection_sets) == 0:
+            return None
+        return selection_sets
+
     def new_layer(self):
         str = self.state_query.layerList(lwsdk.OPLYR_EMPTY, None)
         list = str.split(' ')
@@ -457,6 +603,11 @@ class ClipboardData:
             positions = mesh_data.get('positions', [])
             polygons = mesh_data.get('polygons', [])
             materials = mesh_data.get('materials', [])
+            uv_sets = mesh_data.get('uv_sets', [])
+            shapekeys = mesh_data.get('shapekeys', [])
+            vertex_groups = mesh_data.get('vertex_groups', [])
+            colors = mesh_data.get('colors', [])
+            selection_sets = mesh_data.get('selection_sets', [])
 
             if new_mesh:
                 self.new_layer()
@@ -478,11 +629,37 @@ class ClipboardData:
             if polygons:
                 self.paste_polygons(polygons, materials)
 
+            # paste uv sets data to geometry
+            if uv_sets:
+                self.paste_uv_sets(uv_sets)
+
+            # paste vertex groups data to geometry
+            if vertex_groups:
+                self.paste_vertex_groups(vertex_groups)
+
+            # paste vertex shapekeys data to geometry
+            if shapekeys:
+                self.paste_vertex_shapekeys(shapekeys)
+
+            # paste vertex shapekeys data to geometry
+            if colors:
+                self.paste_colors(colors)
+
+            # paste selection sets data to geometry
+            if selection_sets:
+                self.paste_selection_sets(selection_sets)
+
+
             self.op.done(self.op.state, lwsdk.EDERR_NONE, 0)
 
             # paste surface attribute data
             if materials:
                 self.paste_surfaces(materials)
+
+    # check if face winding needs to be reversed
+    def reverse_face_winding(self):
+        rev = True if self.data.get('metadata', {}).get('coordinate_system', '').lower().find('rh') >= 0 else False
+        return rev
 
     # paste vertex positions
     def paste_vertices(self, positions):
@@ -493,13 +670,13 @@ class ClipboardData:
         for p in positions:
             v = convert_vector_from_coord(p, coord)
             v *= unit_scale
-            id = self.op.addPoint(self.op.state, [v.x, v.y, v.z])
-            self.point_ids.append(id)
+            point_id = self.op.addPoint(self.op.state, [v.x, v.y, v.z])
+            self.point_ids.append(point_id)
 
     # paste polygons
     def paste_polygons(self, polygons, materials):
         self.polygon_ids = []
-        rev = True if self.data.get('metadata', {}).get('coordinate_system', '').lower().find('rh') >= 0 else False
+        rev = self.reverse_face_winding()
         for poly in polygons:
             vert_indices = poly.get('vertices', [])
             face_verts = [self.point_ids[i] for i in vert_indices]
@@ -511,8 +688,8 @@ class ClipboardData:
                 material_index = int(attributes['material_index'])
                 if material_index is not None and 0 <= material_index < len(materials):
                     surf = materials[material_index].get('name', '')
-            id = self.op.addPoly(self.op.state, lwsdk.LWPOLTYPE_FACE, None, surf, face_verts)
-            self.polygon_ids.append(id)
+            polygon_id = self.op.addPoly(self.op.state, lwsdk.LWPOLTYPE_FACE, None, surf, face_verts)
+            self.polygon_ids.append(polygon_id)
     
     # find surface by name
     def find_surafce_by_name(self, name):
@@ -559,3 +736,99 @@ class ClipboardData:
             col = material.get('base_color', ())
             self.surf_SetSurf(name, obj_name)
             self.surf_SetColor(col)
+
+    # paste uv sets
+    def paste_uv_sets(self, uv_sets):
+        rev = self.reverse_face_winding()
+        for uv_set in uv_sets:
+            name = uv_set.get('name', '')
+            self.op.vMapSelect(self.op.state, name, lwsdk.LWVMAP_TXUV, 2)
+            for face_uvs in uv_set.get('uvs', []):
+                index = face_uvs.get('index')
+                values = face_uvs.get('values', [])
+                poly_id = self.polygon_ids[index]
+                point_ids = self.op.polyPoints(self.op.state, poly_id)
+                if rev:
+                    values.reverse()
+                for i, point_id in enumerate(point_ids):
+                    uv = values[i]
+                    self.op.pntVPMap(self.op.state, point_id, poly_id, lwsdk.LWVMAP_TXUV, name, uv)
+
+    # paste colors
+    def paste_colors(self, colors):
+        rev = self.reverse_face_winding()
+        for color in colors:
+            name = color.get('name', '')
+            domain = color.get('domain', '')
+            self.op.vMapSelect(self.op.state, name, lwsdk.LWVMAP_RGBA, 4)
+            if domain == 'CORNER':
+                for face_colors in color.get('colors', []):
+                    index = face_colors.get('index')
+                    values = face_colors.get('values', [])
+                    polygon_id = self.polygon_ids[index]
+                    point_ids = self.op.polyPoints(self.op.state, polygon_id)
+                    if rev:
+                        values.reverse()
+                    for i, point_id in enumerate(point_ids):
+                        rgba = values[i]
+                        self.op.pntVPMap(self.op.state, point_id, polygon_id, lwsdk.LWVMAP_RGBA, name, rgba)
+            elif domain == 'POINT':
+                for point_color in color.get('colors', []):
+                    index = point_color.get('index')
+                    rgba = point_color.get('values', [])
+                    point_id = self.point_ids[index]
+                    self.op.pntVMap(self.op.state, point_id, lwsdk.LWVMAP_RGBA, name, rgba)
+
+    # paste vertex groups
+    def paste_vertex_groups(self, vertex_groups):
+        for vertex_group in vertex_groups:
+            name = vertex_group.get('name', '')
+            weights = vertex_group.get('weights', [])
+            self.op.vMapSelect(self.op.state, name, lwsdk.LWVMAP_WGHT, 1)
+            for w_data in weights:
+                index = w_data.get('index')
+                weight = w_data.get('weight', 0.0)
+                point_id = self.point_ids[index]
+                self.op.pntVMap(self.op.state, point_id, lwsdk.LWVMAP_WGHT, name, [weight])
+
+    # paste vertex shapekeys
+    def paste_vertex_shapekeys(self, shapekeys):
+        coord = self.data.get('metadata', {}).get('coordinate_system', '').lower()
+        unit_scale = float(self.data.get('metadata', {}).get('unit_scale', 1.0))
+        base_positions = None
+        for shapekey in shapekeys:
+            name = shapekey.get('name')
+            if name.lower() == 'basis':
+                base_positions = shapekey.get('positions', [])
+                continue
+            use_relative = shapekey.get('relative', True)
+            type = lwsdk.LWVMAP_MORF if use_relative else lwsdk.LWVMAP_SPOT
+            self.op.vMapSelect(self.op.state, name, type, 3)
+            for pos_data in shapekey.get('positions', []):
+                index = pos_data.get('index')
+                pos = mathutils.Vector(pos_data.get('position'))
+                pos = convert_vector_from_coord(pos, coord)
+                pos *= unit_scale
+                point_id = self.point_ids[index]
+                if use_relative:
+                    if base_positions is None:
+                        pos -= self.op.pointPos(self.op.state, point_id)
+                    else:
+                        base_data = base_positions[index]
+                        base_pos = mathutils.Vector(base_data.get('position'))
+                        base_pos = convert_vector_from_coord(base_pos, coord)
+                        base_pos *= unit_scale
+                        pos -= base_pos
+                self.op.pntVMap(self.op.state, point_id, type, name, pos)
+
+    # paste selection sets
+    def paste_selection_sets(self, selection_sets):
+        for data in selection_sets:
+            name = data.get('name')
+            type = data.get('type')
+            indices = data.get('indices')
+            if type == 'VERT':
+                self.op.vMapSelect(self.op.state, name, lwsdk.LWVMAP_PICK, 0)
+                for index in indices:
+                    point_id = self.point_ids[index]
+                    self.op.pntVMap(self.op.state, point_id, lwsdk.LWVMAP_PICK, name, [])
