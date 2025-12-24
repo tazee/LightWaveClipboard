@@ -908,4 +908,4 @@ class ClipboardData:
                 self.op.vMapSelect(self.op.state, name, lwsdk.LWVMAP_PICK, 0)
                 for index in indices:
                     point_id = self.point_ids[index]
-                    self.op.pntVMap(self.op.state, point_id, lwsdk.LWVMAP_PICK, name, [])
+                    self.op.pntVMap(self.op.state, point_id, lwsdk.LWVMAP_PICK, name, [1])
