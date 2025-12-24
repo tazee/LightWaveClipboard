@@ -242,27 +242,27 @@ class ClipboardData:
         if polygons:
             cobj['mesh']['polygons'] = polygons
 
-        uv_sets = self.extract_uv_sets()
+        uv_sets = self.copy_uv_sets()
         if uv_sets:
             cobj['mesh']['uv_sets'] = uv_sets
 
         # export morph maps
-        shapekeys = self.extract_vertex_shapekeys()
+        shapekeys = self.copy_vertex_shapekeys()
         if shapekeys:
             cobj['mesh']['shapekeys'] = shapekeys
 
         # export weight maps
-        vertex_groups = self.extract_vertex_groups()
+        vertex_groups = self.copy_vertex_groups()
         if vertex_groups:
             cobj['mesh']['vertex_groups'] = vertex_groups
 
         # export RGBA maps
-        colors = self.extract_colors()
+        colors = self.copy_colors()
         if colors:
             cobj['mesh']['colors'] = colors
 
         # export selection sets
-        selection_sets = self.extract_selection_sets()
+        selection_sets = self.copy_selection_sets()
         if selection_sets:
             cobj['mesh']['selection_sets'] = selection_sets
 
@@ -345,7 +345,7 @@ class ClipboardData:
                 'base_color': [color[0], color[1], color[2]]
             }
             print('Material: {} Color: {}'.format(name, color))
-            textures = self.extract_textures(surface_id)
+            textures = self.copy_textures(surface_id)
             if textures:
                 mat['textures'] = textures
             materials.append(mat)
@@ -355,7 +355,7 @@ class ClipboardData:
         return materials
     
     # copy all textures
-    def extract_textures(self, surface_id):
+    def copy_textures(self, surface_id):
         texture_id = self.surface_funcs.getTex(surface_id, lwsdk.SURF_COLR)
         #node_editor_id = self.surface_funcs.getNodeEditor(surface_id)
         print(' Texture ID: {}'.format(texture_id))
@@ -443,7 +443,7 @@ class ClipboardData:
         return polygons
 
     # extract UV sets
-    def extract_uv_sets(self):
+    def copy_uv_sets(self):
         uv_sets = []
         for name, _, dim in self.vmap_uv_ids:
             uv_set = {
@@ -471,7 +471,7 @@ class ClipboardData:
         return uv_sets
 
     # extract colors
-    def extract_colors(self):
+    def copy_colors(self):
         colors = []
         for name, type, dim in self.vmap_color_ids:
             color = {
@@ -506,7 +506,7 @@ class ClipboardData:
         return colors
 
     # extract vertex groups
-    def extract_vertex_groups(self):
+    def copy_vertex_groups(self):
         vertex_groups = []
         for name, type, dim in self.vmap_weight_ids:
             vg_data = {
@@ -523,7 +523,7 @@ class ClipboardData:
             return None
         return vertex_groups
 
-    def extract_vertex_shapekeys(self):
+    def copy_vertex_shapekeys(self):
         if len(self.vmap_morph_ids) == 0:
             return None
         if len(self.point_ids) == 0:
@@ -573,7 +573,7 @@ class ClipboardData:
         else:
             return [val[0], val[1], val[2]]   
 
-    def extract_selection_sets(self):
+    def copy_selection_sets(self):
         if len(self.point_ids) == 0:
             return None
         selection_sets = []
