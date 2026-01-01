@@ -326,7 +326,7 @@ class ClipboardData:
                 self.vmap_pick_ids.append((name, type, dim))
 
     def index(self, id):
-        return self.point_index[str(id)]
+        return self.point_index[int(id)]
 
     # copy all materials
     def copy_materials(self):
@@ -388,7 +388,9 @@ class ClipboardData:
     
     # copy all selected vertices
     def point_scan(self, point_ids, id):
-        point_ids.append(id)
+        info = self.op.pointInfo(self.op.state, id)
+        if info.flags & lwsdk.EDDF_SELECT:
+            point_ids.append(id)
         return lwsdk.EDERR_NONE
     
     # copy all selected vertex positions
@@ -397,33 +399,33 @@ class ClipboardData:
         self.point_ids = []
         self.point_index = {}
         # scan only selected points if any are selected
-        nsel = self.op.pointCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_SELECT)
-        nall = self.op.pointCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_ALL)
-        result = self.op.fastPointScan(self.op.state, self.point_scan, (self.point_ids,), lwsdk.OPLYR_FG, nsel < nall)
+        result = lwsdk.EDERR_NONE
+        result = self.op.fastPointScan(self.op.state, self.point_scan, (self.point_ids,), lwsdk.OPLYR_FG, 0)
         if result != lwsdk.EDERR_NONE:
             print('Point scan failed with error code: {}'.format(result))
             return positions
         for i, point_id in enumerate(self.point_ids):
             pos = self.op.pointPos(self.op.state, point_id)
             positions.append([pos[0], pos[1], pos[2]])
-            self.point_index[str(point_id)] = i
+            self.point_index[int(point_id)] = i
         return positions
     
     # copy all surface type polygons
     def polygon_scan(self, polygon_ids, id):
         type = self.op.polyType(self.op.state, id)
         if type == lwsdk.LWPOLTYPE_FACE or type == lwsdk.LWPOLTYPE_SUBD or type == lwsdk.LWPOLTYPE_PTCH:
-            polygon_ids.append(id)
+            info = self.op.polyInfo(self.op.state, id)
+            if info.flags & lwsdk.EDDF_SELECT:
+                polygon_ids.append(id)
         return lwsdk.EDERR_NONE
 
     # copy polygon vertex indices and attributes
     def copy_polygons(self):
         polygons = []
         self.polygon_ids = []
-        nsel = self.op.polyCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_SELECT)
-        nall = self.op.polyCount(self.op.state, lwsdk.OPLYR_FG, lwsdk.EDCOUNT_ALL)
         # scan only selected polygons if any are selected
-        result = self.op.fastPolyScan(self.op.state, self.polygon_scan, (self.polygon_ids,), lwsdk.OPLYR_FG, nsel < nall)
+        result = self.op.fastPolyScan(self.op.state, self.polygon_scan, (self.polygon_ids,), lwsdk.OPLYR_FG, 0)
+        print("-- polygon_ids {}".format(len(self.polygon_ids)))
         if result != lwsdk.EDERR_NONE:
             print('Polygon scan failed with error code: {}'.format(result))
             return polygons

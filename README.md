@@ -67,3 +67,7 @@ Specifies the type of external clipboard. The default is **Temporary File**. If 
 ### v1.0 First Release
 
 - Implemented the external clipboard for Command Sequence plugin for LightWave Modeler
+
+### v1.0.1 Bug Fix
+
+- Fixed a bug with selected polygons.
